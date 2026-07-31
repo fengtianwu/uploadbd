@@ -43,7 +43,9 @@ command -v BaiduPCS-Go >/dev/null || { echo "缺 BaiduPCS-Go" >&2; exit 1; }
 command -v gpg >/dev/null         || { echo "缺 gpg" >&2; exit 1; }
 gpg --list-keys "$RECIPIENT" >/dev/null 2>&1 || { echo "本地无 $RECIPIENT 公钥" >&2; exit 1; }
 
-FILE_SIZE=$(stat -c%s "$SOURCE_FILE")
+file_size() { stat -c%s "$1" 2>/dev/null || stat -f%z "$1"; }  # GNU / BSD (macOS) stat
+
+FILE_SIZE=$(file_size "$SOURCE_FILE")
 TOTAL=$(( (FILE_SIZE + CHUNK_BYTES - 1) / CHUNK_BYTES ))
 echo "源文件 $FILE_SIZE 字节, 共 $TOTAL 块, 缓冲 $BUF_SIZE 块 (≈ $((BUF_SIZE * CHUNK_SIZE_MB / 1024))G)"
 
@@ -113,7 +115,7 @@ producer() {
         # 已有块: size 对得上才复用, 不然当成残破文件重新加密
         local need_encrypt=true
         if [[ -s "$p" ]]; then
-            actual=$(stat -c%s "$p")
+            actual=$(file_size "$p")
             saved=$(get_local_size "$n")
             if [[ -n "$saved" && "$actual" == "$saved" ]]; then
                 echo "[P] $n 复用已加密块 ($i/$TOTAL)"
@@ -126,10 +128,10 @@ producer() {
 
         if $need_encrypt; then
             echo "[P] $n 加密 ($i/$TOTAL)"
-            dd if="$SOURCE_FILE" bs=4M iflag=fullblock,skip_bytes,count_bytes \
-               skip=$(( (i-1) * CHUNK_BYTES )) count=$CHUNK_BYTES status=none \
+            dd if="$SOURCE_FILE" bs=1m iflag=fullblock \
+               skip=$(( (i-1) * CHUNK_SIZE_MB )) count="$CHUNK_SIZE_MB" status=none \
                | gpg --batch --yes --trust-model always --encrypt -r "$RECIPIENT" --output "$p"
-            sz=$(stat -c%s "$p")
+            sz=$(file_size "$p")
             sha=$(sha256sum "$p" | awk '{print $1}')
             upsert_line "$MANIFEST"    "$sha" "$n"
             upsert_line "$LOCAL_SIZE"  "$sz"  "$n"
